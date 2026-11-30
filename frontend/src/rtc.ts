@@ -408,7 +408,7 @@ async function fetchTurnIceServers(): Promise<RTCIceServer[] | null> {
     const res = await fetch(SIGNAL_TURN_CREDENTIALS_URL);
     if (!res.ok) return null;
     const data = (await res.json()) as { iceServers?: RTCIceServer[] };
-    return data.iceServers ?? null;
+    return Array.isArray(data.iceServers) && data.iceServers.length > 0 ? data.iceServers : null;
   } catch {
     return null;
   }
@@ -417,18 +417,21 @@ async function fetchTurnIceServers(): Promise<RTCIceServer[] | null> {
 // Credentials are issued with a 1h TTL (worker); reuse them for well under
 // that so peer-connection resets and rejoins don't each pay a round trip.
 const ICE_SERVERS_CACHE_MS = 30 * 60 * 1000;
-let iceServersCache: { at: number; servers: Promise<RTCIceServer[]> } | null = null;
+const ICE_SERVERS_RETRY_MS = 60 * 1000;
+let iceServersCache: { expiresAt: number; servers: Promise<RTCIceServer[]> } | null = null;
 
 /** Starts (or reuses) the ICE server fetch. Safe to call early to warm the cache. */
 export function getIceServers(): Promise<RTCIceServer[]> {
   const now = Date.now();
-  if (!iceServersCache || now - iceServersCache.at > ICE_SERVERS_CACHE_MS) {
-    const servers = fetchTurnIceServers().then((turn) => {
-      // Don't keep a failed fetch cached — retry on the next connection.
-      if (!turn) iceServersCache = null;
-      return turn ?? FALLBACK_ICE_SERVERS;
-    });
-    iceServersCache = { at: now, servers };
+  if (!iceServersCache || now >= iceServersCache.expiresAt) {
+    const entry = {
+      expiresAt: now + ICE_SERVERS_CACHE_MS,
+      servers: fetchTurnIceServers().then((turn) => {
+        if (!turn) entry.expiresAt = Date.now() + ICE_SERVERS_RETRY_MS;
+        return turn ?? FALLBACK_ICE_SERVERS;
+      }),
+    };
+    iceServersCache = entry;
   }
   return iceServersCache.servers;
 }

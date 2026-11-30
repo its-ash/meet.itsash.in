@@ -92,6 +92,7 @@ export function setAlone(alone: boolean): void {
   $("waiting-panel").hidden = !alone;
   $("remote-tile").hidden = alone;
   $("call-timer").hidden = alone;
+  if (alone) clearRemoteMedia();
 }
 
 type Os = "mac" | "windows";
@@ -163,6 +164,11 @@ function syncVideo(side: Side, now = performance.now()): void {
   eachTile(side, (el) => {
     if (el.dataset.video !== on) el.dataset.video = on;
   });
+  if (side === "remote") {
+    const video = $<HTMLVideoElement>("remote-video");
+    const canPip = on === "on" && video.readyState >= 2 && video.videoWidth > 0;
+    if (document.pictureInPictureElement !== video) video.disablePictureInPicture = !canPip;
+  }
 }
 
 function watchStream(side: Side, stream: MediaStream): void {
@@ -249,7 +255,8 @@ function startMeters(): void {
 }
 
 export function setLocalVideoStream(stream: MediaStream): void {
-  $<HTMLVideoElement>("local-video").srcObject = stream;
+  const video = $<HTMLVideoElement>("local-video");
+  if (attachTracks(video, stream.getVideoTracks())) void video.play().catch(() => undefined);
   watchStream("local", stream);
 }
 
@@ -258,10 +265,14 @@ const UNLOCK_EVENTS = ["pointerdown", "pointerup", "keydown", "touchend"] as con
 /** Points a media element at exactly `tracks`; false when it already plays them. */
 function attachTracks(el: HTMLMediaElement, tracks: MediaStreamTrack[]): boolean {
   const cur = el.srcObject;
+  if (!tracks.length) {
+    if (cur !== null) el.srcObject = null;
+    return false;
+  }
   if (cur instanceof MediaStream && cur.getTracks().length === tracks.length && tracks.every((t) => cur.getTrackById(t.id))) {
     return false;
   }
-  el.srcObject = tracks.length ? new MediaStream(tracks) : null;
+  el.srcObject = new MediaStream(tracks);
   return true;
 }
 
@@ -269,6 +280,18 @@ const unlockRemoteAudio = (): void => {
   for (const e of UNLOCK_EVENTS) removeEventListener(e, unlockRemoteAudio, true);
   playRemoteAudio();
 };
+
+function clearRemoteMedia(): void {
+  streams.remote = null;
+  const video = $<HTMLVideoElement>("remote-video");
+  video.srcObject = null;
+  video.disablePictureInPicture = true;
+  if (document.pictureInPictureElement === video) void document.exitPictureInPicture().catch(() => undefined);
+  $<HTMLAudioElement>("remote-audio").srcObject = null;
+  $<HTMLButtonElement>("btn-unmute-remote").hidden = true;
+  for (const e of UNLOCK_EVENTS) removeEventListener(e, unlockRemoteAudio, true);
+  syncVideo("remote");
+}
 
 /**
  * Browsers block autoplay-with-sound on a page with no user gesture yet (for

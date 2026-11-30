@@ -5,6 +5,11 @@ export { RoomSignal };
 const ROOM_ID_RE = /^[a-z0-9]{4}$/i;
 const ROOM_ID_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz";
 const TURN_CREDENTIAL_TTL_SECONDS = 3600;
+const FALLBACK_ICE_SERVERS = [
+  { urls: "stun:stun.cloudflare.com:3478" },
+  { urls: "stun:stun.l.google.com:19302" },
+];
+const NO_STORE = { "Cache-Control": "no-store" };
 
 function randomRoomId(): string {
   let id = "";
@@ -22,10 +27,10 @@ function corsHeaders(origin: string | null): HeadersInit {
   };
 }
 
-function json(body: unknown, origin: string | null, status = 200): Response {
+function json(body: unknown, origin: string | null, status = 200, extra?: Record<string, string>): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "Content-Type": "application/json", ...corsHeaders(origin) },
+    headers: { "Content-Type": "application/json", ...corsHeaders(origin), ...extra },
   });
 }
 
@@ -54,10 +59,7 @@ export default {
 
     if (url.pathname === "/turn-credentials" && request.method === "GET") {
       if (!env.TURN_KEY_ID || !env.TURN_KEY_API_TOKEN) {
-        return new Response(JSON.stringify({ error: "turn not configured" }), {
-          status: 503,
-          headers: { "Content-Type": "application/json", ...corsHeaders(origin) },
-        });
+        return json({ iceServers: FALLBACK_ICE_SERVERS }, origin, 200, NO_STORE);
       }
       try {
         const turnRes = await fetch(
@@ -72,20 +74,12 @@ export default {
           },
         );
         if (!turnRes.ok) {
-          return new Response(JSON.stringify({ error: "turn credential request failed" }), {
-            status: 502,
-            headers: { "Content-Type": "application/json", ...corsHeaders(origin) },
-          });
+          return json({ error: "turn credential request failed" }, origin, 502);
         }
         const data = await turnRes.json();
-        return new Response(JSON.stringify(data), {
-          headers: { "Content-Type": "application/json", ...corsHeaders(origin) },
-        });
+        return json(data, origin, 200, NO_STORE);
       } catch {
-        return new Response(JSON.stringify({ error: "turn credential request failed" }), {
-          status: 502,
-          headers: { "Content-Type": "application/json", ...corsHeaders(origin) },
-        });
+        return json({ error: "turn credential request failed" }, origin, 502);
       }
     }
 

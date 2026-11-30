@@ -79,7 +79,7 @@ Calls work STUN-only without any extra setup, but will fail to connect on some r
    npx wrangler secret put TURN_KEY_API_TOKEN
    ```
 
-Until these are set, `/turn-credentials` returns a `503` and the client silently falls back to STUN-only.
+Until these are set, `/turn-credentials` returns the default STUN servers and calls run STUN-only.
 
 ## Local development
 

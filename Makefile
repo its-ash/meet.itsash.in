@@ -1,8 +1,18 @@
-run:
+.PHONY: run build run-mac deploy
+
+frontend/node_modules: frontend/package-lock.json
+	cd frontend && npm ci
+	touch $@
+
+worker/node_modules: worker/package-lock.json
+	cd worker && npm ci
+	touch $@
+
+run: frontend/node_modules worker/node_modules
 	cd worker && npx wrangler dev & \
 	cd frontend && npm run dev
 
-build:
+build: frontend/node_modules
 	rm -rf frontend/src/wasm frontend/src/enhancer
 	cd frontend/wasm-signal && wasm-pack build --target web --out-dir ../src/wasm
 	cd frontend/wasm-audio && cargo build --release --target wasm32-unknown-unknown
@@ -16,7 +26,7 @@ build:
 run-mac:
 	$(MAKE) -C desktop run-mac
 
-deploy: build
+deploy: build worker/node_modules
 	cd worker && npx wrangler deploy
 	git checkout main
 	git add -A

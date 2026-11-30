@@ -1,4 +1,4 @@
-const VERSION = "meet-v1";
+const VERSION = "meet-v2";
 const SHELL = ["/", "/manifest.webmanifest", "/icon.svg", "/icon-192.png", "/icon-512.png"];
 const ROOM_RE = /^\/[a-z0-9]{4}\/?$/i;
 
@@ -42,10 +42,11 @@ self.addEventListener("fetch", (e) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  if (req.mode === "navigate") {
-    if (url.pathname === "/" || ROOM_RE.test(url.pathname)) e.respondWith(shell());
+  if (url.pathname === "/" || ROOM_RE.test(url.pathname)) {
+    e.respondWith(shell());
     return;
   }
+  if (req.mode === "navigate") return;
   if (url.pathname.startsWith("/assets/")) {
     e.respondWith(cacheFirst(req));
     return;

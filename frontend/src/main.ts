@@ -35,8 +35,7 @@ import {
   stopCallDurationTimer,
 } from "./ui";
 
-const pipSupported =
-  typeof document !== "undefined" && ("pictureInPictureEnabled" in document || "documentPictureInPicture" in window);
+const pipSupported = typeof document !== "undefined" && Boolean(document.pictureInPictureEnabled);
 
 let activeSession: CallSession | null = null;
 let enterToken = 0;
@@ -218,23 +217,21 @@ function bindCallControls(): void {
   });
 
   if (pipSupported) {
+    const remoteVideo = document.getElementById("remote-video") as HTMLVideoElement;
+    remoteVideo.addEventListener("enterpictureinpicture", () => setPipButtonState(true));
+    remoteVideo.addEventListener("leavepictureinpicture", () => setPipButtonState(false));
     bindPipToggle(() => void togglePip());
   }
 }
-
-let pipActive = false;
 
 async function togglePip(): Promise<void> {
   const remoteVideo = document.getElementById("remote-video") as HTMLVideoElement;
   try {
     if (document.pictureInPictureElement) {
       await document.exitPictureInPicture();
-      pipActive = false;
-    } else if (document.pictureInPictureEnabled) {
+    } else if (document.pictureInPictureEnabled && !remoteVideo.disablePictureInPicture && remoteVideo.videoWidth > 0) {
       await remoteVideo.requestPictureInPicture();
-      pipActive = true;
     }
-    setPipButtonState(pipActive);
   } catch {
     // PiP request rejected (e.g. no video loaded yet) — ignore.
   }
