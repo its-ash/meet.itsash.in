@@ -1,3 +1,5 @@
+WORKER_PORT ?= 8788
+
 .PHONY: run build run-mac deploy
 
 frontend/node_modules: frontend/package-lock.json
@@ -9,7 +11,9 @@ worker/node_modules: worker/package-lock.json
 	touch $@
 
 run: frontend/node_modules worker/node_modules
-	cd worker && npx wrangler dev & \
+	@(cd worker && exec ./node_modules/.bin/wrangler dev --port $(WORKER_PORT)) & \
+	WPID=$$!; \
+	trap 'kill $$WPID 2>/dev/null; wait $$WPID 2>/dev/null' EXIT INT TERM; \
 	cd frontend && npm run dev
 
 build: frontend/node_modules
