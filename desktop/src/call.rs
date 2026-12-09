@@ -8,7 +8,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::task::{JoinHandle, spawn_blocking};
 use tokio::time::{MissedTickBehavior, interval, sleep_until, timeout};
 use tokio_tungstenite::connect_async;
-use tokio_tungstenite::tungstenite::{Error as WsError, Message};
+use tokio_tungstenite::tungstenite::Message;
 use webrtc::api::APIBuilder;
 use webrtc::api::interceptor_registry::{configure_nack, configure_rtcp_reports};
 use webrtc::api::media_engine::{MIME_TYPE_H264, MIME_TYPE_OPUS, MediaEngine};
@@ -35,12 +35,11 @@ use crate::net::{self, Msg};
 
 const PING: &str = r#"{"type":"ping"}"#;
 const H264_BASE_FMTP: &str = "level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42001f";
-const HEARTBEAT: Duration = Duration::from_secs(2);
+const HEARTBEAT: Duration = Duration::from_secs(1);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
-const SOCKET_DEAD: Duration = Duration::from_millis(6_500);
+const SOCKET_DEAD: Duration = Duration::from_millis(3_500);
 const RETRY_BASE_MS: u64 = 500;
 const RETRY_MAX_MS: u64 = 4_000;
-const FULL_POLL: Duration = Duration::from_secs(3);
 const ICE_GRACE: Duration = Duration::from_secs(3);
 const RECOVERY_MS: u64 = 15_000;
 const MAX_RECOVERY_SHIFT: u32 = 2;
@@ -66,7 +65,6 @@ pub enum Status {
     Joining,
     Connected,
     Reconnecting,
-    Full,
     Replaced,
 }
 
@@ -110,7 +108,7 @@ impl Call {
             wsg: 0,
             ws: None,
             reader: None,
-            joined: false,
+            pair_id: None,
             retries: 0,
             retry_at: None,
             last_rx: Instant::now(),
@@ -154,7 +152,7 @@ struct Actor {
     wsg: u64,
     ws: Option<UnboundedSender<Message>>,
     reader: Option<JoinHandle<()>>,
-    joined: bool,
+    pair_id: Option<String>,
     retries: u32,
     retry_at: Option<Instant>,
     last_rx: Instant,
@@ -192,23 +190,22 @@ impl Actor {
                 _ = at(self.recover_at) => {
                     self.recover_at = None;
                     self.renegs += 1;
+                    self.pair_id = None;
                     self.rejoin();
                 }
             }
         }
+        self.send(&Msg::Leave);
+        tokio::time::sleep(Duration::from_millis(40)).await;
         self.close_pc();
         self.drop_ws();
-    }
-
-    fn status(&self) -> Status {
-        lock(&self.view).status
     }
 
     fn set(&self, s: Status) {
         {
             let mut v = lock(&self.view);
             v.status = s;
-            if matches!(s, Status::Waiting | Status::Joining | Status::Full | Status::Replaced) {
+            if matches!(s, Status::Waiting | Status::Joining | Status::Replaced) {
                 v.since = None;
             }
             if s == Status::Connected {
@@ -234,14 +231,10 @@ impl Actor {
     fn connect(&mut self) {
         self.drop_ws();
         self.wsg += 1;
-        let (g, tx, url) = (self.wsg, self.tx.clone(), net::ws_url(&self.room, sid()));
+        let (g, tx, url) = (self.wsg, self.tx.clone(), net::ws_url(&self.room, sid(), self.pair_id.as_deref()));
         self.reader = Some(tokio::spawn(async move {
             let ws = match timeout(CONNECT_TIMEOUT, connect_async(url.as_str())).await {
                 Ok(Ok((ws, _))) => ws,
-                Ok(Err(WsError::Http(r))) if r.status() == 409 => {
-                    let _ = tx.send(In::Closed(g, Some(409)));
-                    return;
-                }
                 _ => {
                     let _ = tx.send(In::Closed(g, None));
                     return;
@@ -283,14 +276,6 @@ impl Actor {
     }
 
     async fn retry(&mut self) {
-        if self.status() == Status::Full {
-            let room = self.room.clone();
-            let n = spawn_blocking(move || net::room_count(&room, sid())).await.ok().and_then(Result::ok);
-            if n.is_some_and(|n| n >= 2) {
-                self.retry_at = Some(Instant::now() + FULL_POLL);
-                return;
-            }
-        }
         self.connect();
     }
 
@@ -308,6 +293,7 @@ impl Actor {
                 candidate: c.candidate,
                 sdp_mid: Some(c.sdp_mid.filter(|m| !m.is_empty()).unwrap_or_else(|| "0".into())),
                 sdp_m_line_index: Some(c.sdp_mline_index.unwrap_or(0)),
+                pair_id: self.pair_id.clone(),
             }),
             In::Ice(g, s) if g == self.pcgen => self.on_ice(s).await,
             _ => {}
@@ -320,29 +306,18 @@ impl Actor {
         self.retries = 0;
         self.last_rx = Instant::now();
         self.ponged = false;
-        if self.joined {
-            self.close_pc();
+        if self.pair_id.is_none() {
+            self.set(Status::Waiting);
         }
-        self.joined = true;
-        self.set(Status::Waiting);
     }
 
     fn on_close(&mut self, code: Option<u16>) {
-        let opened = self.ws.take().is_some();
+        self.ws = None;
         self.reader = None;
         if code == Some(4001) {
             self.close_pc();
             self.set(Status::Replaced);
             return;
-        }
-        if !opened && code == Some(409) {
-            self.close_pc();
-            self.set(Status::Full);
-            self.retry_at = Some(Instant::now() + FULL_POLL);
-            return;
-        }
-        if self.joined {
-            self.set(Status::Reconnecting);
         }
         self.retries += 1;
         let ms = (RETRY_BASE_MS << (self.retries - 1).min(8)).min(RETRY_MAX_MS);
@@ -380,25 +355,38 @@ impl Actor {
         }
     }
 
+    fn stale(&self, pair_id: &Option<String>) -> bool {
+        matches!((pair_id, &self.pair_id), (Some(a), Some(b)) if a != b)
+    }
+
     async fn on_msg(&mut self, m: Msg) {
         match m {
             Msg::Pong => self.ponged = true,
-            Msg::Ping => {}
-            Msg::PeerJoined { role } => {
+            Msg::Ping | Msg::Leave => {}
+            Msg::Probe => self.send(&Msg::Pong),
+            Msg::PeerJoined { role, pair_id } => {
                 self.close_pc();
+                self.pair_id = pair_id;
                 self.offerer = role == "offerer";
                 self.set(Status::Joining);
                 if self.ensure_pc().await.is_ok() && self.offerer {
                     self.offer(false).await;
                 }
             }
-            Msg::Offer { sdp } => {
-                let _ = self.on_offer(sdp).await;
+            Msg::Offer { sdp, pair_id } => {
+                if !self.stale(&pair_id) {
+                    let _ = self.on_offer(sdp).await;
+                }
             }
-            Msg::Answer { sdp } => {
-                let _ = self.on_answer(sdp).await;
+            Msg::Answer { sdp, pair_id } => {
+                if !self.stale(&pair_id) {
+                    let _ = self.on_answer(sdp).await;
+                }
             }
-            Msg::IceCandidate { candidate, sdp_mid, sdp_m_line_index } => {
+            Msg::IceCandidate { candidate, sdp_mid, sdp_m_line_index, pair_id } => {
+                if self.stale(&pair_id) {
+                    return;
+                }
                 let c = RTCIceCandidateInit { candidate, sdp_mid, sdp_mline_index: sdp_m_line_index, username_fragment: None };
                 match &self.pc {
                     Some(pc) if pc.remote_description().await.is_some() => {
@@ -408,6 +396,7 @@ impl Actor {
                 }
             }
             Msg::PeerLeft => {
+                self.pair_id = None;
                 self.close_pc();
                 self.set(Status::Waiting);
             }
@@ -424,7 +413,7 @@ impl Actor {
         let a = pc.create_answer(None).await?;
         pc.set_local_description(a.clone()).await?;
         let sdp = pc.local_description().await.map_or(a.sdp, |d| d.sdp);
-        self.send(&Msg::Answer { sdp });
+        self.send(&Msg::Answer { sdp, pair_id: self.pair_id.clone() });
         Ok(())
     }
 
@@ -455,7 +444,7 @@ impl Actor {
             return;
         }
         let sdp = pc.local_description().await.map_or(o.sdp, |d| d.sdp);
-        self.send(&Msg::Offer { sdp });
+        self.send(&Msg::Offer { sdp, pair_id: self.pair_id.clone() });
     }
 
     async fn on_ice(&mut self, s: RTCIceConnectionState) {

@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 <meta name="description" content="Private peer-to-peer calls for two. No account. No download." />
-<meta name="theme-color" content="#f4f3ee" />
+<meta name="theme-color" content="#fafafa" />
 <title>Meet</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml" />
 <link rel="manifest" href="/manifest.webmanifest" />
@@ -17,60 +17,59 @@
 </head>
 <body class="font-sans antialiased h-full">
 
-<main id="view-landing" class="surface-light min-h-dvh w-full grid place-items-center px-5">
-  <div class="w-full max-w-sm flex flex-col gap-3">
-    <form id="form-join-room" class="code-field" novalidate>
-      <label for="input-room-id" class="sr-only">4-character meeting code</label>
-      <input id="input-room-id" name="roomId" type="text" inputmode="text" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="go"
-        placeholder="Enter code"
-        class="flex-1 min-w-0 bg-transparent text-ink placeholder:text-muted text-base px-5 uppercase tracking-[0.3em] placeholder:normal-case placeholder:tracking-normal" />
-      <button type="submit" aria-label="Join meeting" class="shrink-0 px-6 text-sm font-medium border-l-[1.5px] border-ink hover:bg-ink hover:text-paper">Join</button>
-    </form>
-    <button id="btn-create-room" type="button" class="btn btn-primary text-base">New meeting</button>
-    <p id="landing-error" class="text-sm text-danger text-center" role="alert" hidden></p>
-    <a id="btn-install" class="btn btn-quiet text-sm" rel="noopener" hidden>
-      <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>
+<main id="view-landing" class="surface-entry min-h-dvh w-full flex flex-col items-center justify-center px-5 py-10">
+  <div class="entry-shell w-full max-w-[23.5rem] flex flex-col items-center gap-4">
+    <section class="entry-card w-full flex flex-col gap-5" aria-label="Start or join a meeting">
+      <header class="flex items-center gap-3">
+        <span class="entry-mark" aria-hidden="true">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="M15.5 10.5l6-3.5v10l-6-3.5"/></svg>
+        </span>
+        <div class="min-w-0">
+          <h1 class="text-[1.0625rem] font-semibold tracking-[-0.02em] leading-tight">Meet</h1>
+          <p class="text-[0.8125rem] text-entry-muted leading-snug">Private calls for two</p>
+        </div>
+      </header>
+
+      <button id="btn-create-room" type="button" class="entry-primary w-full">
+        <svg class="w-[1.05rem] h-[1.05rem] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        <span id="create-room-label">New meeting</span>
+      </button>
+
+      <div class="entry-divider" aria-hidden="true"><span>or</span></div>
+
+      <div class="flex flex-col gap-1.5">
+        <form id="form-join-room" class="entry-field" novalidate>
+          <label for="input-room-id" class="sr-only">Meeting code or link</label>
+          <input id="input-room-id" name="roomId" type="text" inputmode="text" maxlength="128" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="go"
+            placeholder="Enter code or link"
+            class="entry-input font-mono" />
+          <button type="submit" aria-label="Join meeting" data-ready="false" class="entry-join">Join</button>
+        </form>
+        <p id="landing-error" class="min-h-5 text-xs text-danger px-1" role="alert" hidden></p>
+      </div>
+    </section>
+
+    <a id="btn-install" class="entry-install" rel="noopener" hidden>
+      <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg>
       <span id="install-label">Install app</span>
     </a>
   </div>
 </main>
 
-<main id="view-ended" class="surface-light min-h-dvh w-full flex flex-col" hidden>
-  <header class="flex items-center px-5 md:px-10 h-16 md:h-20 shrink-0">
-    <a href="/" class="inline-flex items-center gap-2 text-lg font-semibold tracking-tight rounded-md" aria-label="Meet home"><span class="dot bg-ink"></span>meet</a>
-  </header>
-  <div class="flex-1 flex items-center justify-center px-5 pb-16">
-    <div class="w-full max-w-md">
-      <span class="grid place-items-center w-12 h-12 rounded-2xl bg-paper-2 border border-line mb-6" aria-hidden="true">
-        <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 14.5c5-4.6 13-4.6 18 0l-2.4 2.6-3.4-1.4v-2.5a11 11 0 0 0-6.4 0v2.5l-3.4 1.4z"/></svg>
-      </span>
-      <h1 id="ended-title" class="text-2xl md:text-3xl font-semibold tracking-[-0.03em] mb-3">Session ended</h1>
-      <p id="ended-message" class="text-ink-soft leading-relaxed mb-8">No one joined in time.</p>
-      <a href="/" class="btn btn-primary text-base">
-        <span>Back to home</span>
-        <svg class="arrow w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
-      </a>
+<main id="view-ended" class="surface-entry min-h-dvh w-full flex flex-col items-center justify-center px-5 py-10" hidden>
+  <section class="entry-card w-full max-w-[23.5rem] flex flex-col gap-5">
+    <span class="entry-mark" aria-hidden="true">
+      <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M3 14.5c5-4.6 13-4.6 18 0l-2.4 2.6-3.4-1.4v-2.5a11 11 0 0 0-6.4 0v2.5l-3.4 1.4z"/></svg>
+    </span>
+    <div class="flex flex-col gap-1.5">
+      <h1 id="ended-title" class="text-xl font-semibold tracking-[-0.025em]">Session ended</h1>
+      <p id="ended-message" class="text-sm text-entry-muted leading-relaxed">The call has ended.</p>
     </div>
-  </div>
-</main>
-
-<main id="view-full" class="surface-light min-h-dvh w-full flex flex-col" hidden>
-  <header class="flex items-center px-5 md:px-10 h-16 md:h-20 shrink-0">
-    <a href="/" class="inline-flex items-center gap-2 text-lg font-semibold tracking-tight rounded-md" aria-label="Meet home"><span class="dot bg-ink"></span>meet</a>
-  </header>
-  <div class="flex-1 flex items-center justify-center px-5 pb-16">
-    <div class="w-full max-w-md">
-      <span class="grid place-items-center w-12 h-12 rounded-2xl bg-paper-2 border border-line mb-6" aria-hidden="true">
-        <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3"/><path d="M3 20c0-3.2 2.7-6 6-6s6 2.8 6 6"/><circle cx="17" cy="8" r="2.4"/><path d="M15.5 14.2c2.6.5 4.5 2.8 4.5 5.8"/></svg>
-      </span>
-      <h1 class="text-2xl md:text-3xl font-semibold tracking-[-0.03em] mb-3">This meeting is full</h1>
-      <p class="text-ink-soft leading-relaxed mb-8">Two people are already in this call. Start your own meeting instead.</p>
-      <button id="btn-new-from-full" type="button" class="btn btn-primary text-base">
-        <span>New meeting</span>
-        <svg class="arrow w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
-      </button>
-    </div>
-  </div>
+    <a href="/" class="entry-primary w-full">
+      <span>Back to home</span>
+      <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+    </a>
+  </section>
 </main>
 
 <main id="view-call" class="surface-dark relative h-dvh w-full overflow-hidden bg-black" hidden>
@@ -78,7 +77,7 @@
     <div class="w-full max-w-md flex flex-col items-center gap-4">
       <p class="flex items-center gap-2 text-sm text-accent" role="status"><span class="dot bg-accent pulse-dot"></span>Waiting for your partner</p>
       <div class="w-full flex items-stretch rounded-2xl border border-stage-line bg-stage-2 p-1.5 gap-1.5">
-        <code id="room-link" class="flex-1 min-w-0 self-center px-3 text-sm truncate select-all"></code>
+        <code id="room-link" class="flex-1 min-w-0 self-center px-3 text-sm font-mono truncate select-all"></code>
         <button id="btn-copy-link" type="button" class="btn min-h-11 px-4 rounded-xl bg-accent text-ink text-sm font-semibold hover:bg-[#d6f78c]">
           <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
           <span id="copy-label" aria-live="polite">Copy</span><span class="sr-only"> link</span>
@@ -100,15 +99,15 @@
   <header class="overlay overlay-top absolute inset-x-0 top-0 z-30 flex items-center justify-between gap-3 px-3 md:px-6 pt-[max(0.75rem,env(safe-area-inset-top))] pb-8">
     <div class="flex items-center gap-3 min-w-0">
       <a href="/" class="hidden sm:inline-flex items-center gap-2 font-semibold tracking-tight rounded-md" aria-label="Meet home"><span class="dot bg-accent"></span>meet</a>
-      <span class="chip"><span class="text-fog">Room</span><span id="call-room-code" class="uppercase tracking-[0.2em]"></span></span>
+      <span class="chip"><span class="text-fog">Room</span><span id="call-room-code" class="font-mono uppercase tracking-[0.2em]"></span></span>
     </div>
     <div class="flex items-center gap-2 min-w-0">
-      <span id="peer-status-badge" class="chip hidden md:inline-flex text-fog tabular-nums"></span>
+      <span id="peer-status-badge" class="chip hidden md:inline-flex text-fog font-mono tabular-nums"></span>
       <div id="quality-indicator" class="chip" role="status" hidden>
         <span id="quality-dot" class="dot bg-warn" aria-hidden="true"></span>
-        <span id="quality-label" class="tabular-nums">Measuring…</span>
+        <span id="quality-label" class="font-mono tabular-nums">Measuring…</span>
       </div>
-      <span id="call-timer" class="chip"><span class="dot bg-accent pulse-dot" aria-hidden="true"></span><span id="call-duration" class="tabular-nums" role="timer" aria-label="Call duration">00:00</span></span>
+      <span id="call-timer" class="chip"><span class="dot bg-accent pulse-dot" aria-hidden="true"></span><span id="call-duration" class="font-mono tabular-nums" role="timer" aria-label="Call duration">00:00</span></span>
     </div>
   </header>
 

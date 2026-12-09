@@ -17,16 +17,19 @@ use crate::media::{self, Capture, Handle, Kind, Pipes, Slot, lock};
 use crate::net;
 use crate::perm::{self, Access, Dev};
 
-const LIGHT_BG: Color32 = Color32::from_rgb(246, 247, 249);
-const INK: Color32 = Color32::from_rgb(17, 24, 39);
-const MUTED: Color32 = Color32::from_rgb(107, 114, 128);
-const ACCENT: Color32 = Color32::from_rgb(37, 99, 235);
-const DARK_BG: Color32 = Color32::from_rgb(11, 13, 18);
-const TILE: Color32 = Color32::from_rgb(24, 28, 37);
-const CTRL: Color32 = Color32::from_rgb(42, 47, 58);
-const RED: Color32 = Color32::from_rgb(234, 67, 53);
+const DARK_BG: Color32 = Color32::from_rgb(12, 13, 16);
+const CARD_BG: Color32 = Color32::from_rgb(20, 22, 28);
+const FIELD_BG: Color32 = Color32::from_rgb(28, 31, 39);
+const LINE: Color32 = Color32::from_rgb(41, 45, 56);
+const PAPER: Color32 = Color32::from_rgb(243, 244, 246);
+const INK: Color32 = Color32::from_rgb(12, 13, 16);
+const MUTED: Color32 = Color32::from_rgb(148, 155, 168);
+const ACCENT: Color32 = Color32::from_rgb(198, 240, 106);
+const TILE: Color32 = Color32::from_rgb(21, 23, 28);
+const CTRL: Color32 = Color32::from_rgb(33, 36, 43);
+const RED: Color32 = Color32::from_rgb(224, 79, 62);
 const GREEN: Color32 = Color32::from_rgb(52, 168, 83);
-const AMBER: Color32 = Color32::from_rgb(251, 188, 4);
+const AMBER: Color32 = Color32::from_rgb(233, 162, 59);
 const STALE: Duration = Duration::from_secs(3);
 const NOTICE_FOR: Duration = Duration::from_secs(5);
 const COPIED_FOR: Duration = Duration::from_millis(1_600);
@@ -45,7 +48,14 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        cc.egui_ctx.set_visuals(egui::Visuals::light());
+        let mut visuals = egui::Visuals::dark();
+        visuals.panel_fill = DARK_BG;
+        visuals.window_fill = CARD_BG;
+        visuals.window_stroke = Stroke::new(1.0, LINE);
+        visuals.extreme_bg_color = FIELD_BG;
+        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(198, 240, 106, 60);
+        visuals.selection.stroke = Stroke::new(1.0, ACCENT);
+        cc.egui_ctx.set_visuals(visuals);
         egui_extras::install_image_loaders(&cc.egui_ctx);
         Self { code: String::new(), err: None, busy: None, s: None }
     }
@@ -68,51 +78,40 @@ impl App {
             }
         }
         let busy = self.busy.is_some();
-        egui::CentralPanel::no_frame().frame(Frame::NONE.fill(LIGHT_BG)).show(ui, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space((ui.available_height() * 0.5 - 140.0).max(24.0));
-                ui.label(RichText::new("Meet").size(44.0).strong().color(INK));
-                ui.add_space(28.0);
-                let room = net::normalize_room(&self.code);
-                let mut go = false;
+        egui::CentralPanel::no_frame().frame(Frame::NONE.fill(DARK_BG)).show(ui, |ui| {
+            let full = ui.max_rect();
+            let card_w = 376.0_f32.min((full.width() - 32.0).max(280.0));
+            let card_h = if self.err.is_some() { 296.0 } else { 268.0 };
+            let card_rect = Rect::from_center_size(full.center(), vec2(card_w, card_h));
+            ui.painter().rect_filled(card_rect, 20, CARD_BG);
+            ui.painter().rect_stroke(card_rect, 20, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+
+            ui.scope_builder(UiBuilder::new().max_rect(card_rect.shrink(24.0)), |ui| {
+                let inner_w = ui.available_width();
                 ui.horizontal(|ui| {
-                    ui.add_space(((ui.available_width() - 368.0) / 2.0).max(0.0));
-                    let r = ui.add(
-                        TextEdit::singleline(&mut self.code)
-                            .hint_text("Enter code or link")
-                            .char_limit(200)
-                            .font(FontId::proportional(18.0))
-                            .margin(Margin::symmetric(12, 11))
-                            .desired_width(260.0),
-                    );
-                    let join = ui.add_enabled(
-                        room.is_some() && !busy,
-                        Button::new((
-                            RichText::new("Join").size(17.0).color(Color32::WHITE),
-                            icons::ARROW.img(18.0).tint(Color32::WHITE),
-                        ))
-                        .fill(ACCENT)
-                        .corner_radius(10)
-                        .min_size(vec2(100.0, 44.0)),
-                    );
-                    go = join.clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
+                    let (mark, _) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::hover());
+                    ui.painter().rect_filled(mark, 11, FIELD_BG);
+                    ui.painter().rect_stroke(mark, 11, Stroke::new(1.0, LINE), egui::StrokeKind::Inside);
+                    icons::CAM.img(17.0).tint(PAPER).paint_at(ui, Rect::from_center_size(mark.center(), vec2(17.0, 17.0)));
+                    ui.add_space(6.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(RichText::new("Meet").size(17.0).strong().color(PAPER));
+                        ui.label(RichText::new("Private calls for two").size(12.5).color(MUTED));
+                    });
                 });
-                if go && let Some(room) = room {
-                    return self.join(&ctx, room);
-                }
-                ui.add_space(14.0);
-                ui.label(RichText::new("or").color(MUTED));
-                ui.add_space(14.0);
-                let label = if busy { "Creating…" } else { "New meeting" };
+
+                ui.add_space(20.0);
+
+                let label = if busy { "Starting…" } else { "New meeting" };
                 let new = ui.add_enabled(
                     !busy,
-                    Button::new((icons::NEW.img(20.0).tint(INK), RichText::new(label).size(17.0).color(INK)))
-                        .fill(Color32::WHITE)
-                        .stroke(Stroke::new(1.0, Color32::from_rgb(209, 213, 219)))
-                        .corner_radius(10)
-                        .min_size(vec2(368.0, 44.0)),
+                    Button::new((icons::PLUS.img(16.0).tint(INK), RichText::new(label).size(15.0).strong().color(INK)))
+                        .fill(PAPER)
+                        .corner_radius(12)
+                        .min_size(vec2(inner_w, 46.0)),
                 );
-                if new.clicked() {
+                if new.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     let (tx, rx) = mpsc::channel();
                     let c = ctx.clone();
                     let spawned = thread::Builder::new().name("new-room".into()).spawn(move || {
@@ -124,9 +123,63 @@ impl App {
                         Err(e) => self.err = Some(format!("Could not create a meeting: {e}")),
                     }
                 }
+
+                ui.add_space(16.0);
+                let (div_rect, _) = ui.allocate_exact_size(vec2(inner_w, 16.0), Sense::hover());
+                let mid_y = div_rect.center().y;
+                let mid_x = div_rect.center().x;
+                let p = ui.painter();
+                p.line_segment([pos2(div_rect.min.x, mid_y), pos2(mid_x - 18.0, mid_y)], Stroke::new(1.0, LINE));
+                p.line_segment([pos2(mid_x + 18.0, mid_y), pos2(div_rect.max.x, mid_y)], Stroke::new(1.0, LINE));
+                p.text(pos2(mid_x, mid_y), Align2::CENTER_CENTER, "or", FontId::proportional(12.0), MUTED);
+                ui.add_space(16.0);
+
+                let room = net::normalize_room(&self.code);
+                let mut go = false;
+                Frame::NONE
+                    .fill(FIELD_BG)
+                    .stroke(Stroke::new(1.0, LINE))
+                    .corner_radius(12)
+                    .inner_margin(Margin::same(4))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            let input_w = (inner_w - 8.0 - 76.0 - 4.0).max(120.0);
+                            let r = ui.add(
+                                TextEdit::singleline(&mut self.code)
+                                    .frame(Frame::NONE)
+                                    .hint_text(RichText::new("Enter code or link").color(MUTED))
+                                    .char_limit(128)
+                                    .font(FontId::monospace(14.0))
+                                    .text_color(PAPER)
+                                    .margin(Margin::symmetric(10, 9))
+                                    .desired_width(input_w),
+                            );
+                            if r.changed() {
+                                self.err = None;
+                            }
+                            let ready = room.is_some() && !busy;
+                            let (bg, fg) = if ready { (PAPER, INK) } else { (CTRL, MUTED) };
+                            let join = ui.add_enabled(
+                                !busy,
+                                Button::new(RichText::new("Join").size(14.0).strong().color(fg))
+                                    .fill(bg)
+                                    .corner_radius(8)
+                                    .min_size(vec2(76.0, 38.0)),
+                            );
+                            go = join.on_hover_cursor(CursorIcon::PointingHand).clicked()
+                                || (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
+                        });
+                    });
+                if go {
+                    if let Some(room) = room {
+                        return self.join(&ctx, room);
+                    }
+                    self.err = Some("Enter a valid 4-character meeting code.".into());
+                }
                 if let Some(e) = &self.err {
-                    ui.add_space(16.0);
-                    ui.label(RichText::new(e).color(RED));
+                    ui.add_space(10.0);
+                    ui.label(RichText::new(e).size(12.5).color(RED));
                 }
             });
         });
@@ -376,7 +429,7 @@ impl Session {
         if v.status == Status::Replaced {
             return Next::Replaced;
         }
-        if !self.started && !matches!(v.status, Status::Connecting | Status::Full) {
+        if !self.started && v.status != Status::Connecting {
             self.start(&ctx);
         }
         if self.started {
@@ -396,15 +449,13 @@ impl Session {
             let bottom = Rect::from_min_max(pos2(full.min.x, full.max.y - 100.0), full.max);
             let stage = Rect::from_min_max(pos2(full.min.x + 16.0, top.max.y), pos2(full.max.x - 16.0, bottom.min.y));
             self.top_bar(ui, top, v);
-            if v.status == Status::Full {
-                self.full_view(ui, stage);
-            } else if v.status == Status::Waiting {
+            if v.status == Status::Waiting {
                 self.waiting(ui, stage);
             } else {
                 self.remote_tile(ui, stage, v.status);
             }
             self.local_tile(ui, stage);
-            if self.controls(ui, bottom, v.status) {
+            if self.controls(ui, bottom) {
                 next = Next::Leave;
             }
             self.toast(ui, top);
@@ -424,7 +475,6 @@ impl Session {
             Status::Waiting => "Waiting for others to join".to_owned(),
             Status::Joining => "Joining…".to_owned(),
             Status::Reconnecting => "Reconnecting…".to_owned(),
-            Status::Full => "Meeting is full".to_owned(),
             Status::Replaced => String::new(),
             Status::Connected => v.since.map_or_else(String::new, |s| clock(s.elapsed())),
         };
@@ -456,7 +506,7 @@ impl Session {
                 ui.add_space(14.0);
                 let copied = self.copied.is_some_and(|c| c.elapsed() < COPIED_FOR);
                 let (icon, text) = if copied { (icons::CHECK, "Copied") } else { (icons::COPY, "Copy link") };
-                let b = Button::new((icon.img(16.0).tint(Color32::WHITE), RichText::new(text).size(15.0).color(Color32::WHITE)))
+                let b = Button::new((icon.img(16.0).tint(INK), RichText::new(text).size(15.0).strong().color(INK)))
                     .fill(ACCENT)
                     .corner_radius(10)
                     .min_size(vec2(140.0, 38.0));
@@ -466,19 +516,6 @@ impl Session {
                 }
             });
         });
-    }
-
-    fn full_view(&self, ui: &mut Ui, stage: Rect) {
-        let p = ui.painter();
-        let c = stage.center();
-        p.text(c - vec2(0.0, 16.0), Align2::CENTER_CENTER, "This meeting is full", FontId::proportional(22.0), Color32::WHITE);
-        p.text(
-            c + vec2(0.0, 16.0),
-            Align2::CENTER_CENTER,
-            "You will join when a spot opens.",
-            FontId::proportional(15.0),
-            Color32::from_gray(170),
-        );
     }
 
     fn remote_tile(&mut self, ui: &mut Ui, stage: Rect, status: Status) {
@@ -517,37 +554,34 @@ impl Session {
         ui.painter().rect_stroke(r, 12, Stroke::new(1.0, Color32::from_white_alpha(40)), egui::StrokeKind::Inside);
     }
 
-    fn controls(&mut self, ui: &mut Ui, r: Rect, status: Status) -> bool {
+    fn controls(&mut self, ui: &mut Ui, r: Rect) -> bool {
         let ctx = ui.ctx().clone();
         let mut leave = false;
-        let full = status == Status::Full;
         let muted = self.p.muted.load(Relaxed) || self.mic.is_none();
         let cam = self.sharing(Kind::Camera);
         let screen = self.sharing(Kind::Screen);
-        let state = |on: bool| if on { (Color32::WHITE, INK) } else { (CTRL, Color32::WHITE) };
-        let n = if full { 1.0 } else { 5.0 };
+        let state = |on: bool| if on { (PAPER, INK) } else { (CTRL, PAPER) };
+        let n = 5.0;
         ui.scope_builder(UiBuilder::new().max_rect(r), |ui| {
             ui.horizontal_centered(|ui| {
                 ui.add_space(((r.width() - n * CTL_W - (n - 1.0) * CTL_GAP) / 2.0).max(16.0));
                 ui.spacing_mut().item_spacing.x = CTL_GAP;
-                if !full {
-                    let (f, c) = if muted { (RED, Color32::WHITE) } else { state(false) };
-                    let label = if self.mic.is_none() { "Mic off" } else if muted { "Unmute" } else { "Mute" };
-                    if ctl(ui, if muted { icons::MIC_OFF } else { icons::MIC }, label, f, c) {
-                        self.toggle_mic();
-                    }
-                    let (f, c) = state(cam);
-                    if ctl(ui, if cam { icons::CAM } else { icons::CAM_OFF }, if cam { "Stop video" } else { "Camera" }, f, c) {
-                        self.toggle_cam(&ctx);
-                    }
-                    let (f, c) = state(screen);
-                    if ctl(ui, icons::SHARE, if screen { "Stop share" } else { "Share" }, f, c) {
-                        self.toggle_screen();
-                    }
-                    let (f, c) = state(self.devs);
-                    if ctl(ui, icons::DEVICES, "Devices", f, c) {
-                        self.devs = !self.devs;
-                    }
+                let (f, c) = if muted { (RED, Color32::WHITE) } else { state(false) };
+                let label = if self.mic.is_none() { "Mic off" } else if muted { "Unmute" } else { "Mute" };
+                if ctl(ui, if muted { icons::MIC_OFF } else { icons::MIC }, label, f, c) {
+                    self.toggle_mic();
+                }
+                let (f, c) = state(cam);
+                if ctl(ui, if cam { icons::CAM } else { icons::CAM_OFF }, if cam { "Stop video" } else { "Camera" }, f, c) {
+                    self.toggle_cam(&ctx);
+                }
+                let (f, c) = state(screen);
+                if ctl(ui, icons::SHARE, if screen { "Stop share" } else { "Share" }, f, c) {
+                    self.toggle_screen();
+                }
+                let (f, c) = state(self.devs);
+                if ctl(ui, icons::DEVICES, "Devices", f, c) {
+                    self.devs = !self.devs;
                 }
                 leave = ctl(ui, icons::LEAVE, "Leave", RED, Color32::WHITE);
             });
@@ -632,11 +666,15 @@ impl Session {
         };
         let denied = mic == Access::Denied || cam == Access::Denied;
         let mut close = false;
-        let frame = Frame::popup(&ctx.global_style()).inner_margin(28).corner_radius(16).fill(Color32::WHITE);
+        let frame = Frame::popup(&ctx.global_style())
+            .inner_margin(28)
+            .corner_radius(18)
+            .fill(CARD_BG)
+            .stroke(Stroke::new(1.0, LINE));
         let r = Modal::new(Id::unique("perm")).frame(frame).show(ctx, |ui| {
             ui.set_width(380.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new("Allow microphone and camera").size(20.0).strong().color(INK));
+                ui.label(RichText::new("Allow microphone and camera").size(20.0).strong().color(PAPER));
                 ui.add_space(10.0);
                 let body = if denied {
                     format!("Access is blocked. Open {SETTINGS} → Privacy & Security, turn on Meet for the items below, then come back.")
@@ -655,7 +693,7 @@ impl Session {
                 }
                 ui.add_space(18.0);
                 let label = if denied { format!("Open {SETTINGS}") } else { "Allow access".to_owned() };
-                let b = Button::new((icons::SHIELD.img(18.0).tint(Color32::WHITE), RichText::new(label).size(15.0).color(Color32::WHITE)))
+                let b = Button::new((icons::SHIELD.img(18.0).tint(INK), RichText::new(label).size(15.0).strong().color(INK)))
                     .fill(ACCENT)
                     .corner_radius(10)
                     .min_size(vec2(220.0, 42.0));

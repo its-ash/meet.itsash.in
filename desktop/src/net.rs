@@ -13,17 +13,40 @@ const ICE_CACHE: Duration = Duration::from_secs(30 * 60);
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Msg {
-    Offer { sdp: String },
-    Answer { sdp: String },
-    IceCandidate { candidate: String, sdp_mid: Option<String>, sdp_m_line_index: Option<u16> },
-    PeerJoined { role: String },
+    Offer {
+        sdp: String,
+        #[serde(rename = "pairId", default, skip_serializing_if = "Option::is_none")]
+        pair_id: Option<String>,
+    },
+    Answer {
+        sdp: String,
+        #[serde(rename = "pairId", default, skip_serializing_if = "Option::is_none")]
+        pair_id: Option<String>,
+    },
+    IceCandidate {
+        candidate: String,
+        sdp_mid: Option<String>,
+        sdp_m_line_index: Option<u16>,
+        #[serde(rename = "pairId", default, skip_serializing_if = "Option::is_none")]
+        pair_id: Option<String>,
+    },
+    PeerJoined {
+        role: String,
+        #[serde(rename = "pairId", default, skip_serializing_if = "Option::is_none")]
+        pair_id: Option<String>,
+    },
     PeerLeft,
     Ping,
     Pong,
+    Probe,
+    Leave,
 }
 
-pub fn ws_url(room: &str, sid: &str) -> String {
-    format!("wss://{HOST}/ws/{room}?sid={sid}")
+pub fn ws_url(room: &str, sid: &str, pair_id: Option<&str>) -> String {
+    match pair_id {
+        Some(p) => format!("wss://{HOST}/ws/{room}?sid={sid}&pairId={p}"),
+        None => format!("wss://{HOST}/ws/{room}?sid={sid}"),
+    }
 }
 
 pub fn share_link(room: &str) -> String {
@@ -57,14 +80,6 @@ pub fn new_room() -> Result<String> {
         Some(id) => Ok(id),
         None => bail!("bad room id"),
     }
-}
-
-pub fn room_count(room: &str, sid: &str) -> Result<u32> {
-    #[derive(Deserialize)]
-    struct R {
-        count: u32,
-    }
-    Ok(get::<R>(&format!("/room-status/{room}?sid={sid}"))?.count)
 }
 
 #[derive(Deserialize)]

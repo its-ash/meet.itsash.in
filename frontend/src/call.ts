@@ -1,7 +1,6 @@
 import init, { SignalSession, SessionState } from "./wasm/wasm_signal.js";
 import {
   SIGNAL_WS_URL,
-  SIGNAL_ROOM_STATUS_URL,
   HEARTBEAT_INTERVAL_MS,
   ICE_RECONNECT_GRACE_MS,
   QUALITY_POLL_INTERVAL_MS,
@@ -11,7 +10,6 @@ import {
   SOCKET_RETRY_MAX_MS,
   SOCKET_DEAD_MS,
   SOCKET_CONNECT_TIMEOUT_MS,
-  FULL_ROOM_POLL_MS,
 } from "./config";
 import {
   AudioPipeline,
@@ -39,6 +37,8 @@ import {
 
 const PING_MESSAGE = JSON.stringify({ type: "ping" });
 const PONG_MESSAGE = JSON.stringify({ type: "pong" });
+const PROBE_MESSAGE = JSON.stringify({ type: "probe" });
+const LEAVE_MESSAGE = JSON.stringify({ type: "leave" });
 const SID_KEY = "meet:sid";
 const REPLACED_CLOSE_CODE = 4001;
 
@@ -53,21 +53,9 @@ function tabSessionId(): string {
   return sid;
 }
 
-export async function isRoomFull(roomId: string): Promise<boolean> {
-  try {
-    const res = await fetch(`${SIGNAL_ROOM_STATUS_URL}/${roomId}?sid=${encodeURIComponent(tabSessionId())}`);
-    if (!res.ok) return false;
-    const { count } = (await res.json()) as { count: number };
-    return count >= 2;
-  } catch {
-    return false;
-  }
-}
-
 export type CallEvent =
   | { type: "waiting" }
   | { type: "discarded" }
-  | { type: "full" }
   | { type: "peer-left" }
   | { type: "connected" }
   | { type: "reconnecting" }
@@ -106,7 +94,7 @@ export class CallSession {
   private lastRx = 0;
   private pongSeen = false;
   private renegotiations = 0;
-  private hadSocket = false;
+  private pairId: string | null = null;
   private isOfferer = false;
   private pendingIce: RTCIceCandidateInit[] = [];
   private signalChain: Promise<void> = Promise.resolve();
@@ -286,6 +274,7 @@ export class CallSession {
           event.candidate.candidate,
           event.candidate.sdpMid ?? undefined,
           event.candidate.sdpMLineIndex ?? undefined,
+          this.pairId ?? undefined,
         );
         this.send(msg);
       }
@@ -410,7 +399,7 @@ export class CallSession {
       if (this.pc !== pc || pc.signalingState !== "stable") return;
       const sdp = tuneSdp((await pc.createOffer({ iceRestart: true })).sdp ?? "");
       await pc.setLocalDescription({ type: "offer", sdp });
-      this.send(SignalSession.build_offer_message(sdp));
+      this.send(SignalSession.build_offer_message(sdp, this.pairId ?? undefined));
     });
   }
 
@@ -428,6 +417,7 @@ export class CallSession {
       this.recoveryTimer = null;
       if (this.closed) return;
       this.renegotiations++;
+      this.pairId = null;
       this.reconnectNow();
     }, delay);
   }
@@ -453,41 +443,30 @@ export class CallSession {
     if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close(1000, "rejoin");
   }
 
-  /**
-   * Every (re)open starts a fresh pairing: the server sends `peer-left` to
-   * the partner when this socket goes, then `peer-joined` to both, so both
-   * sides rebuild their peer connection and the two always meet again.
-   */
   private connectSocket(): void {
     if (this.closed) return;
     this.clearSocketRetry();
     this.dropSocket();
     const gen = ++this.socketGen;
-    const ws = new WebSocket(`${SIGNAL_WS_URL}/${this.roomId}?sid=${encodeURIComponent(tabSessionId())}`);
+    const pairParam = this.pairId ? `&pairId=${encodeURIComponent(this.pairId)}` : "";
+    const ws = new WebSocket(`${SIGNAL_WS_URL}/${this.roomId}?sid=${encodeURIComponent(tabSessionId())}${pairParam}`);
     this.ws = ws;
     this.lastRx = Date.now();
-    let opened = false;
+    this.pongSeen = false;
 
     ws.onopen = () => {
-      opened = true;
       this.socketRetries = 0;
       this.lastRx = Date.now();
       ws.send(PING_MESSAGE);
-      const rejoin = this.hadSocket;
-      this.hadSocket = true;
-      this.enqueue(async () => {
-        if (rejoin) {
-          this.session?.free();
-          this.session = new SignalSession(this.roomId);
-          await this.resetPeerConnection();
-        }
-        this.onEvent({ type: "waiting" });
-      });
     };
 
     ws.onmessage = (event) => {
       this.lastRx = Date.now();
       const raw = String(event.data);
+      if (raw === PROBE_MESSAGE) {
+        if (ws.readyState === WebSocket.OPEN) ws.send(PONG_MESSAGE);
+        return;
+      }
       if (raw === PONG_MESSAGE) {
         this.pongSeen = true;
         return;
@@ -503,17 +482,14 @@ export class CallSession {
         this.stop();
         return;
       }
-      void this.retrySocket(gen, opened);
+      this.retrySocket(gen);
     };
   }
 
-  /** Retries forever with capped backoff; a full room is polled until a slot frees. */
-  private async retrySocket(gen: number, opened: boolean): Promise<void> {
-    const full = !opened && (await isRoomFull(this.roomId));
+  private retrySocket(gen: number): void {
     if (this.closed || gen !== this.socketGen) return;
-    if (full) this.onEvent({ type: "full" });
     const n = ++this.socketRetries;
-    const delay = full ? FULL_ROOM_POLL_MS : Math.min(SOCKET_RETRY_MAX_MS, SOCKET_RETRY_BASE_MS * 2 ** Math.min(n - 1, 8));
+    const delay = Math.min(SOCKET_RETRY_MAX_MS, SOCKET_RETRY_BASE_MS * 2 ** Math.min(n - 1, 8));
     this.socketRetryTimer = window.setTimeout(() => {
       this.socketRetryTimer = null;
       if (gen === this.socketGen) this.connectSocket();
@@ -572,11 +548,17 @@ export class CallSession {
     if (!this.pc || !this.session) return;
 
     switch (kind) {
-      case "create-offer": {
-        this.isOfferer = true;
-        const sdp = tuneSdp((await this.pc.createOffer()).sdp ?? "");
-        await this.pc.setLocalDescription({ type: "offer", sdp });
-        this.send(SignalSession.build_offer_message(sdp));
+      case "switch-peer": {
+        const { role, pairId } = JSON.parse(payload) as { role: string; pairId?: string | null };
+        this.pairId = pairId ?? null;
+        await this.resetPeerConnection();
+        if (this.closed || !this.pc) break;
+        if (role === "offerer") {
+          this.isOfferer = true;
+          const sdp = tuneSdp((await this.pc.createOffer()).sdp ?? "");
+          await this.pc.setLocalDescription({ type: "offer", sdp });
+          this.send(SignalSession.build_offer_message(sdp, this.pairId ?? undefined));
+        }
         break;
       }
       case "apply-offer": {
@@ -586,7 +568,7 @@ export class CallSession {
         await this.flushPendingIce();
         const sdp = tuneSdp((await this.pc.createAnswer()).sdp ?? "");
         await this.pc.setLocalDescription({ type: "answer", sdp });
-        this.send(SignalSession.build_answer_message(sdp));
+        this.send(SignalSession.build_answer_message(sdp, this.pairId ?? undefined));
         break;
       }
       case "apply-answer": {
@@ -605,6 +587,7 @@ export class CallSession {
         break;
       }
       case "peer-left": {
+        this.pairId = null;
         await this.resetPeerConnection();
         this.onEvent({ type: "peer-left" });
         this.onEvent({ type: "waiting" });
@@ -738,6 +721,11 @@ export class CallSession {
     await this.routeAudio();
     this.onEvent({ type: "screen-share-stopped" });
     this.emitVideoResolution();
+  }
+
+  leave(): void {
+    this.send(LEAVE_MESSAGE);
+    this.stop();
   }
 
   stop(): void {

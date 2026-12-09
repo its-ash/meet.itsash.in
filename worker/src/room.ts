@@ -1,23 +1,49 @@
 import { DurableObject } from "cloudflare:workers";
 
-const IDLE_THRESHOLD_MS = 10_000;
-const SWEEP_INTERVAL_MS = 2000;
+const DROP_THRESHOLD_MS = 2_000;
+const IDLE_CLEANUP_MS = 15_000;
+const FAST_SWEEP_MS = 500;
+const NORMAL_SWEEP_MS = 2_000;
 const STALE_CLOSE_CODE = 4000;
 const REPLACED_CLOSE_CODE = 4001;
 const RESERVATION_TTL_MS = 60_000;
 const RESERVED_AT_KEY = "reservedAt";
+const PAIR_SEQ_KEY = "pairSeq";
+const PAIR_STATE_KEY = "pairState";
 const SID_RE = /^[a-z0-9-]{8,64}$/i;
+const PAIR_ID_RE = /^[0-9]{1,12}$/;
 const PING = JSON.stringify({ type: "ping" });
 const PONG = JSON.stringify({ type: "pong" });
+const PROBE = JSON.stringify({ type: "probe" });
+
+type SocketRole = "active" | "standby";
 
 interface SocketAttachment {
-  lastPingMs: number;
+  id: string;
   sid: string | null;
+  role: SocketRole;
+  joinedAt: number;
+  lastPingMs: number;
   evicted?: boolean;
+}
+
+interface PairMember {
+  socketId: string;
+  sid: string | null;
+  droppedAt: number | null;
+}
+
+interface PairState {
+  pairId: string;
+  members: PairMember[];
 }
 
 export function parseSid(raw: string | null): string | null {
   return raw && SID_RE.test(raw) ? raw : null;
+}
+
+function parsePairId(raw: string | null): string | null {
+  return raw && PAIR_ID_RE.test(raw) ? raw : null;
 }
 
 export interface Env {
@@ -29,25 +55,19 @@ export interface Env {
 export class RoomSignal extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    // The runtime answers pings itself without waking the DO; clients use
-    // the pong to detect a dead socket fast. Liveness is read back through
-    // getWebSocketAutoResponseTimestamp (see lastSeen).
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PING, PONG));
   }
 
   async getWebSocketCount(sid: string | null = null): Promise<number> {
     const now = Date.now();
-    return this.liveSockets().filter((s) => {
+    return this.activeSockets().filter((s) => {
       const a = this.readAttachment(s);
-      return !(sid !== null && a?.sid === sid) && now - this.lastSeen(s, now) < IDLE_THRESHOLD_MS;
+      return !(sid !== null && a?.sid === sid) && now - this.lastSeen(s, now) < DROP_THRESHOLD_MS;
     }).length;
   }
 
-  // Claims this room code for a freshly created meeting so a concurrent
-  // /new-room call can't hand the same code to someone else before the host
-  // connects. Storage ops hold the DO's input gate, so get+put is atomic.
   async reserve(): Promise<boolean> {
-    if (this.liveSockets().length > 0) return false;
+    if (this.liveSockets().length > 0 || (await this.loadPairState()) !== null) return false;
     const reservedAt = await this.ctx.storage.get<number>(RESERVED_AT_KEY);
     const now = Date.now();
     if (reservedAt !== undefined && now - reservedAt < RESERVATION_TTL_MS) return false;
@@ -60,117 +80,291 @@ export class RoomSignal extends DurableObject<Env> {
       return new Response("expected websocket upgrade", { status: 426 });
     }
 
-    const sid = parseSid(new URL(request.url).searchParams.get("sid"));
-    this.evictSockets(sid);
-    if (this.liveSockets().length >= 2) {
-      return new Response("room full", { status: 409 });
-    }
+    const now = Date.now();
+    const url = new URL(request.url);
+    const sid = parseSid(url.searchParams.get("sid"));
+    const resumePairId = parsePairId(url.searchParams.get("pairId"));
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
 
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ lastPingMs: Date.now(), sid } satisfies SocketAttachment);
+    const id = crypto.randomUUID();
+    this.writeAttachment(server, {
+      id,
+      sid,
+      role: "standby",
+      joinedAt: now,
+      lastPingMs: now,
+    });
     await this.ctx.storage.delete(RESERVED_AT_KEY);
 
-    const allSockets = this.liveSockets();
-    const nowPaired = allSockets.length === 2;
-    if (nowPaired) {
-      // The socket that was already here (not the one that just connected)
-      // is designated the offerer, so exactly one side starts signaling —
-      // otherwise both peers race to create offers ("glare") and the
-      // second setRemoteDescription fails because the connection is no
-      // longer in the expected signaling state.
-      const existing = allSockets.find((s) => s !== server);
-      if (existing) this.safeSend(existing, JSON.stringify({ type: "peer-joined", role: "offerer" }));
-      this.safeSend(server, JSON.stringify({ type: "peer-joined", role: "answerer" }));
+    let state = await this.loadPairState();
+
+    // Resume an existing WebRTC pair after a brief WebSocket drop without resetting media.
+    if (resumePairId && sid && state && state.pairId === resumePairId) {
+      const member = state.members.find((m) => m.sid === sid);
+      if (member) {
+        const old = this.socketById(member.socketId);
+        if (old && old !== server) this.evictSocket(old, REPLACED_CLOSE_CODE, "replaced");
+        member.socketId = id;
+        member.droppedAt = null;
+        this.setRole(server, "active");
+        await this.savePairState(state);
+        await this.reconcile(now);
+        return new Response(null, { status: 101, webSocket: client });
+      }
     }
 
-    await this.scheduleSweep();
+    // Same-tab refresh or duplicate tab: immediately replace prior sockets with the same sid.
+    if (sid) {
+      for (const s of this.liveSockets()) {
+        if (s === server) continue;
+        const a = this.readAttachment(s);
+        if (a?.sid !== sid) continue;
+        this.evictSocket(s, REPLACED_CLOSE_CODE, "replaced");
+        if (state) {
+          state.members = state.members.filter((m) => m.socketId !== a.id);
+        }
+      }
+      if (state) {
+        state.members = state.members.filter((m) => m.sid !== sid);
+        if (state.members.length < 2) {
+          state = null;
+          await this.savePairState(null);
+        }
+      }
+    }
 
+    await this.reconcile(now);
     return new Response(null, { status: 101, webSocket: client });
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    if (this.readAttachment(ws)?.evicted) return;
+    const a = this.readAttachment(ws);
+    if (!a || a.evicted) return;
     this.touch(ws);
-    if (typeof message === "string" && this.isPing(message)) {
-      this.safeSend(ws, PONG);
-      return;
+
+    if (typeof message === "string") {
+      const ctrl = this.parseControl(message);
+      if (ctrl === "ping") {
+        this.safeSend(ws, PONG);
+        return;
+      }
+      if (ctrl === "pong") return;
+      if (ctrl === "leave") {
+        this.evictSocket(ws, 1000, "leave");
+        await this.handlePeerGone(ws, true);
+        return;
+      }
     }
 
-    const sockets = this.liveSockets();
-    if (sockets.length < 2) return;
-
-    for (const socket of sockets) {
+    if (a.role !== "active") return;
+    for (const socket of this.activeSockets()) {
       if (socket !== ws) this.safeSend(socket, message);
     }
   }
 
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
-    // Complete the close handshake — without the auto-reply compat flag the
-    // runtime leaves the socket half-open until we reciprocate. 1005/1006
-    // are reserved "no status" codes that can't be sent on the wire.
     try {
       ws.close(code === 1005 || code === 1006 ? 1000 : code, reason);
     } catch {
       // Already closed.
     }
-    await this.handlePeerGone(ws);
+    const a = this.readAttachment(ws);
+    if (a?.evicted) return;
+    await this.handlePeerGone(ws, false);
   }
 
   async webSocketError(ws: WebSocket): Promise<void> {
-    await this.handlePeerGone(ws);
-  }
-
-  private async handlePeerGone(ws: WebSocket): Promise<void> {
-    const remaining = this.liveSockets().filter((s) => s !== ws);
-    if (remaining.length === 0) {
-      await this.ctx.storage.deleteAlarm();
-      return;
-    }
-    // An evicted socket's survivor was already notified at eviction time; a
-    // late close event for it must not tear down a newer pairing.
-    const attachment = this.readAttachment(ws);
-    if (attachment?.evicted) return;
-    this.notifyPeerLeft(remaining);
+    const a = this.readAttachment(ws);
+    if (a?.evicted) return;
+    await this.handlePeerGone(ws, false);
   }
 
   async alarm(): Promise<void> {
-    this.evictSockets();
+    await this.reconcile(Date.now());
+  }
 
-    if (this.liveSockets().length > 0) {
-      await this.scheduleSweep();
-    } else {
+  private async handlePeerGone(ws: WebSocket, explicitLeave: boolean): Promise<void> {
+    const now = Date.now();
+    const a = this.readAttachment(ws);
+    if (!a || a.role !== "active") {
+      await this.scheduleNext(now);
+      return;
+    }
+
+    const state = await this.loadPairState();
+    if (state) {
+      const member = state.members.find((m) => m.socketId === a.id);
+      if (member) {
+        if (explicitLeave) {
+          state.members = state.members.filter((m) => m.socketId !== a.id);
+          await this.savePairState(null);
+          const survivor = this.activeSockets().find((s) => s !== ws);
+          if (survivor && this.standbySockets().length === 0) {
+            this.safeSend(survivor, JSON.stringify({ type: "peer-left" }));
+          }
+          await this.reconcile(now);
+          return;
+        }
+        member.droppedAt = now;
+        await this.savePairState(state);
+      }
+    }
+
+    await this.reconcile(now);
+  }
+
+  private async reconcile(now: number): Promise<void> {
+    let state = await this.loadPairState();
+
+    // Drop dead standby sockets first so we only promote live waiting peers.
+    for (const s of this.standbySockets()) {
+      if (now - this.lastSeen(s, now) >= IDLE_CLEANUP_MS) {
+        this.evictSocket(s, STALE_CLOSE_CODE, "idle");
+      }
+    }
+
+    const standby = this.standbySockets();
+    const hasStandby = standby.length > 0;
+
+    if (state) {
+      const threshold = hasStandby ? DROP_THRESHOLD_MS : IDLE_CLEANUP_MS;
+      const kept: PairMember[] = [];
+      let evictedAny = false;
+
+      for (const m of state.members) {
+        const sock = this.socketById(m.socketId);
+        const age = sock ? now - this.lastSeen(sock, now) : now - (m.droppedAt ?? now);
+        if (age >= threshold) {
+          if (sock) this.evictSocket(sock, STALE_CLOSE_CODE, "idle");
+          evictedAny = true;
+        } else {
+          kept.push(m);
+        }
+      }
+
+      if (evictedAny) {
+        state = null;
+        await this.savePairState(null);
+        // If no standby peer is taking over, notify the surviving active peer.
+        if (!hasStandby && kept.length === 1) {
+          const survivor = this.socketById(kept[0].socketId);
+          if (survivor) this.safeSend(survivor, JSON.stringify({ type: "peer-left" }));
+        }
+      } else if (hasStandby && kept.length === 2) {
+        // Both members are within the 2s grace window; probe any socket quiet >= 1s
+        // so backgrounded live tabs reply before the 2s handoff triggers.
+        for (const m of kept) {
+          const sock = this.socketById(m.socketId);
+          if (sock && now - this.lastSeen(sock, now) >= 1_000) this.safeSend(sock, PROBE);
+        }
+        await this.scheduleNext(now);
+        return;
+      }
+    }
+
+    // Also evict any unpaired active socket that has gone completely idle.
+    if (!state) {
+      const threshold = hasStandby ? DROP_THRESHOLD_MS : IDLE_CLEANUP_MS;
+      for (const s of this.activeSockets()) {
+        if (now - this.lastSeen(s, now) >= threshold) {
+          this.evictSocket(s, STALE_CLOSE_CODE, "idle");
+        }
+      }
+    }
+
+    // Fill active slots up to 2 from standby (FIFO by joinedAt).
+    const active = this.activeSockets();
+    const queue = this.standbySockets();
+    while (active.length < 2 && queue.length > 0) {
+      const next = queue.shift()!;
+      this.setRole(next, "active");
+      active.push(next);
+    }
+
+    if (active.length === 2 && !state) {
+      const pairId = await this.nextPairId();
+      const [first, second] = active;
+      const a1 = this.readAttachment(first)!;
+      const a2 = this.readAttachment(second)!;
+      const nextState: PairState = {
+        pairId,
+        members: [
+          { socketId: a1.id, sid: a1.sid, droppedAt: null },
+          { socketId: a2.id, sid: a2.sid, droppedAt: null },
+        ],
+      };
+      await this.savePairState(nextState);
+      this.safeSend(first, JSON.stringify({ type: "peer-joined", role: "offerer", pairId }));
+      this.safeSend(second, JSON.stringify({ type: "peer-joined", role: "answerer", pairId }));
+    }
+
+    await this.scheduleNext(now);
+  }
+
+  private async scheduleNext(now: number): Promise<void> {
+    const live = this.liveSockets();
+    const state = await this.loadPairState();
+    if (live.length === 0 && !state) {
       await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    const interval = this.standbySockets().length > 0 ? FAST_SWEEP_MS : NORMAL_SWEEP_MS;
+    await this.ctx.storage.setAlarm(now + interval);
+  }
+
+  private async nextPairId(): Promise<string> {
+    const seq = ((await this.ctx.storage.get<number>(PAIR_SEQ_KEY)) ?? 0) + 1;
+    await this.ctx.storage.put(PAIR_SEQ_KEY, seq);
+    return String(seq);
+  }
+
+  private async loadPairState(): Promise<PairState | null> {
+    return (await this.ctx.storage.get<PairState>(PAIR_STATE_KEY)) ?? null;
+  }
+
+  private async savePairState(state: PairState | null): Promise<void> {
+    if (state) await this.ctx.storage.put(PAIR_STATE_KEY, state);
+    else await this.ctx.storage.delete(PAIR_STATE_KEY);
+  }
+
+  private evictSocket(ws: WebSocket, code: number, reason: string): void {
+    const a = this.readAttachment(ws);
+    try {
+      if (a) this.writeAttachment(ws, { ...a, evicted: true });
+      ws.close(code, reason);
+    } catch {
+      // Socket already closed by the runtime.
     }
   }
 
-  // Dead peers (network switch, lid closed) never send a close frame, so
-  // webSocketClose won't fire for them — the survivor is told here instead.
-  private evictSockets(sid: string | null = null): void {
-    const now = Date.now();
-    let evictedAny = false;
-    for (const socket of this.liveSockets()) {
-      const a = this.readAttachment(socket);
-      const lastPingMs = this.lastSeen(socket, now);
-      const replaced = sid !== null && a?.sid === sid;
-      if (!replaced && now - lastPingMs < IDLE_THRESHOLD_MS) continue;
-      try {
-        socket.serializeAttachment({ lastPingMs, sid: a?.sid ?? null, evicted: true } satisfies SocketAttachment);
-        socket.close(replaced ? REPLACED_CLOSE_CODE : STALE_CLOSE_CODE, replaced ? "replaced" : "idle");
-      } catch {
-        // Socket already torn down by the runtime.
-      }
-      evictedAny = true;
-    }
-    if (evictedAny) this.notifyPeerLeft(this.liveSockets());
+  private setRole(ws: WebSocket, role: SocketRole): void {
+    const a = this.readAttachment(ws);
+    if (a) this.writeAttachment(ws, { ...a, role });
   }
 
   private liveSockets(): WebSocket[] {
     return this.ctx
       .getWebSockets()
       .filter((s) => s.readyState === WebSocket.OPEN && !this.readAttachment(s)?.evicted);
+  }
+
+  private activeSockets(): WebSocket[] {
+    return this.liveSockets()
+      .filter((s) => this.readAttachment(s)?.role === "active")
+      .sort((a, b) => (this.readAttachment(a)?.joinedAt ?? 0) - (this.readAttachment(b)?.joinedAt ?? 0));
+  }
+
+  private standbySockets(): WebSocket[] {
+    return this.liveSockets()
+      .filter((s) => this.readAttachment(s)?.role === "standby")
+      .sort((a, b) => (this.readAttachment(a)?.joinedAt ?? 0) - (this.readAttachment(b)?.joinedAt ?? 0));
+  }
+
+  private socketById(id: string): WebSocket | undefined {
+    return this.liveSockets().find((s) => this.readAttachment(s)?.id === id);
   }
 
   private lastSeen(ws: WebSocket, now: number): number {
@@ -186,38 +380,35 @@ export class RoomSignal extends DurableObject<Env> {
     }
   }
 
-  private notifyPeerLeft(sockets: WebSocket[]): void {
-    const msg = JSON.stringify({ type: "peer-left" });
-    for (const socket of sockets) this.safeSend(socket, msg);
+  private writeAttachment(ws: WebSocket, data: SocketAttachment): void {
+    try {
+      ws.serializeAttachment(data);
+    } catch {
+      // Socket closed.
+    }
   }
 
   private safeSend(ws: WebSocket, data: string | ArrayBuffer): void {
     try {
       ws.send(data);
     } catch {
-      // Peer vanished mid-send; the heartbeat sweep will clean it up.
+      // Peer vanished mid-send.
     }
   }
 
   private touch(ws: WebSocket): void {
     const prev = this.readAttachment(ws);
-    try {
-      ws.serializeAttachment({ sid: null, ...prev, lastPingMs: Date.now() } satisfies SocketAttachment);
-    } catch {
-      // Socket closed between receipt and touch.
-    }
+    if (!prev) return;
+    this.writeAttachment(ws, { ...prev, lastPingMs: Date.now() });
   }
 
-  private isPing(message: string): boolean {
-    if (message.length > 32) return false;
+  private parseControl(message: string): "ping" | "pong" | "leave" | null {
+    if (message.length > 48) return null;
     try {
-      return JSON.parse(message)?.type === "ping";
+      const t = (JSON.parse(message) as { type?: unknown })?.type;
+      return t === "ping" || t === "pong" || t === "leave" ? t : null;
     } catch {
-      return false;
+      return null;
     }
-  }
-
-  private async scheduleSweep(): Promise<void> {
-    await this.ctx.storage.setAlarm(Date.now() + SWEEP_INTERVAL_MS);
   }
 }

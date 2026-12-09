@@ -1,8 +1,8 @@
-type View = "landing" | "call" | "ended" | "full";
+type View = "landing" | "call" | "ended";
 type Side = "local" | "remote";
 type QualityState = "reconnecting" | "fair" | "poor" | "good";
 
-const THEME = { light: "#f4f3ee", dark: "#0d0e0e" };
+const THEME = { light: "#fafafa", dark: "#0c0d10" };
 const METER_MS = 120;
 const SPEAK_LEVEL = 0.02;
 const SPEAK_HOLD_MS = 350;
@@ -18,13 +18,21 @@ const views: Record<View, HTMLElement> = {
   landing: $("view-landing"),
   call: $("view-call"),
   ended: $("view-ended"),
-  full: $("view-full"),
 };
 
 export function showView(view: View): void {
   for (const [name, el] of Object.entries(views)) el.hidden = name !== view;
-  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", view === "call" ? THEME.dark : THEME.light);
+  const dark = view === "call" || window.matchMedia("(prefers-color-scheme: dark)").matches;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? THEME.dark : THEME.light);
   renderPermission();
+}
+
+export function setLandingBusy(busy: boolean): void {
+  const btn = $<HTMLButtonElement>("btn-create-room");
+  btn.disabled = busy;
+  btn.dataset.loading = String(busy);
+  const label = $("create-room-label");
+  label.textContent = busy ? "Starting…" : "New meeting";
 }
 
 const perm = { blocked: false, denied: false, tries: 0, open: false };
@@ -410,10 +418,6 @@ export function bindMicToggle(onToggle: (enabled: boolean) => void): void {
 
 export function bindEndCall(onEnd: () => void): void {
   $("btn-end-call").addEventListener("click", onEnd);
-}
-
-export function bindStartNewFromFull(onStart: () => void): void {
-  $("btn-new-from-full").addEventListener("click", onStart);
 }
 
 export function bindCopyLink(): void {

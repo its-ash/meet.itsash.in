@@ -1,6 +1,6 @@
 import init, { normalize_room_id } from "./wasm/wasm_signal.js";
-import { DOWNLOAD_URL, FULL_ROOM_POLL_MS, SIGNAL_NEW_ROOM_URL } from "./config";
-import { CallSession, isRoomFull, type CallEvent } from "./call";
+import { DOWNLOAD_URL, SIGNAL_NEW_ROOM_URL } from "./config";
+import { CallSession, type CallEvent } from "./call";
 import { listDevices } from "./rtc";
 import { registerServiceWorker } from "./pwa";
 import {
@@ -13,12 +13,12 @@ import {
   bindPermissionDialog,
   bindPipToggle,
   bindShareToggle,
-  bindStartNewFromFull,
   hideNetworkIndicator,
   populateDeviceSelects,
   setAlone,
   setCallRoomCode,
   setEndedMessage,
+  setLandingBusy,
   setLandingError,
   setLocalMediaState,
   setLocalVideoStream,
@@ -51,6 +51,7 @@ function currentRoomIdFromPath(): string | null {
 
 async function createRoom(): Promise<void> {
   setLandingError(null);
+  setLandingBusy(true);
   try {
     const res = await fetch(SIGNAL_NEW_ROOM_URL);
     if (!res.ok) throw new Error("failed to allocate room");
@@ -59,6 +60,8 @@ async function createRoom(): Promise<void> {
     void enterRoom(roomId);
   } catch {
     setLandingError("Could not start a meeting. Please try again.");
+  } finally {
+    setLandingBusy(false);
   }
 }
 
@@ -116,10 +119,6 @@ function handleCallEvent(event: CallEvent): void {
       setEndedMessage("Session ended", "This meeting is open in another tab.");
       showView("ended");
       break;
-    case "full":
-      stopCallDurationTimer();
-      showView("full");
-      break;
     case "peer-left":
       // The "waiting" event that follows shows the waiting panel again.
       break;
@@ -134,20 +133,11 @@ function handleCallEvent(event: CallEvent): void {
   }
 }
 
-/** Joins a room. A full room is polled, so the meeting opens as soon as a slot frees. */
 async function enterRoom(roomId: string): Promise<void> {
   const token = ++enterToken;
   activeSession?.stop();
   activeSession = null;
   setPermission(false, false);
-
-  while (await isRoomFull(roomId)) {
-    if (token !== enterToken) return;
-    showView("full");
-    await new Promise((resolve) => setTimeout(resolve, FULL_ROOM_POLL_MS));
-    if (token !== enterToken) return;
-  }
-  if (token !== enterToken) return;
 
   setRoomLink(roomId);
   setCallRoomCode(roomId);
@@ -157,11 +147,10 @@ async function enterRoom(roomId: string): Promise<void> {
   const session = new CallSession(roomId, handleCallEvent);
   activeSession = session;
   try {
-    // Never fails on denied/missing camera or mic — both are optional.
     await session.start();
   } catch {
     session.stop();
-    if (activeSession !== session) return;
+    if (token !== enterToken || activeSession !== session) return;
     setEndedMessage("Could not start the call", "Something went wrong while starting the meeting. Please try again.");
     showView("ended");
   }
@@ -171,9 +160,19 @@ function bindLandingForm(): void {
   document.getElementById("btn-create-room")?.addEventListener("click", () => void createRoom());
 
   const form = document.getElementById("form-join-room") as HTMLFormElement;
+  const input = document.getElementById("input-room-id") as HTMLInputElement;
+  const submit = form.querySelector('button[type="submit"]') as HTMLButtonElement | null;
+  const syncSubmit = () => {
+    if (submit) submit.dataset.ready = String(Boolean(normalize_room_id(input.value)));
+  };
+  input.addEventListener("input", () => {
+    setLandingError(null);
+    syncSubmit();
+  });
+  syncSubmit();
+
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    const input = document.getElementById("input-room-id") as HTMLInputElement;
     joinRoom(input.value);
   });
 }
@@ -188,11 +187,10 @@ function bindCallControls(): void {
   bindCameraToggle(async (enable) => (await activeSession?.setCameraEnabled(enable)) ?? false);
   bindPermissionDialog(() => activeSession?.requestMedia() ?? Promise.resolve());
   bindEndCall(() => {
-    activeSession?.stop();
+    activeSession?.leave();
     location.href = "/";
   });
   bindCopyLink();
-  bindStartNewFromFull(() => void createRoom());
 
   bindShareToggle(() => {
     if (!activeSession) return;

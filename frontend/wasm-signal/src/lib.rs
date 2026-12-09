@@ -4,10 +4,28 @@ use wasm_bindgen::prelude::*;
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum SignalMessage {
-    Offer { sdp: String },
-    Answer { sdp: String },
-    IceCandidate { candidate: String, sdp_mid: Option<String>, sdp_m_line_index: Option<u16> },
-    PeerJoined { role: String },
+    Offer {
+        sdp: String,
+        #[serde(rename = "pairId", default, skip_serializing_if = "Option::is_none")]
+        pair_id: Option<String>,
+    },
+    Answer {
+        sdp: String,
+        #[serde(rename = "pairId", default, skip_serializing_if = "Option::is_none")]
+        pair_id: Option<String>,
+    },
+    IceCandidate {
+        candidate: String,
+        sdp_mid: Option<String>,
+        sdp_m_line_index: Option<u16>,
+        #[serde(rename = "pairId", default, skip_serializing_if = "Option::is_none")]
+        pair_id: Option<String>,
+    },
+    PeerJoined {
+        role: String,
+        #[serde(rename = "pairId", default, skip_serializing_if = "Option::is_none")]
+        pair_id: Option<String>,
+    },
     PeerLeft,
 }
 
@@ -36,6 +54,7 @@ fn is_valid_room_id(room_id: &str) -> bool {
 pub struct SignalSession {
     room_id: String,
     state: SessionState,
+    pair_id: Option<String>,
     queue: Vec<PendingAction>,
 }
 
@@ -50,6 +69,7 @@ impl SignalSession {
         Ok(SignalSession {
             room_id: normalized,
             state: SessionState::WaitingForPeer,
+            pair_id: None,
             queue: Vec::new(),
         })
     }
@@ -64,37 +84,53 @@ impl SignalSession {
         self.state
     }
 
+    #[wasm_bindgen(getter)]
+    pub fn pair_id(&self) -> Option<String> {
+        self.pair_id.clone()
+    }
+
     /// Feed a raw JSON signaling message received over the WebSocket.
     pub fn handle_message(&mut self, json: &str) -> Result<(), JsValue> {
         let message: SignalMessage =
             serde_json::from_str(json).map_err(|e| JsValue::from_str(&e.to_string()))?;
 
         match message {
-            SignalMessage::PeerJoined { role } => {
+            SignalMessage::PeerJoined { role, pair_id } => {
                 self.state = SessionState::Signaling;
-                if role == "offerer" {
-                    self.queue.push(PendingAction {
-                        kind: "create-offer".into(),
-                        payload: String::new(),
-                    });
-                }
+                self.pair_id = pair_id.clone();
+                let payload = serde_json::json!({
+                    "role": role,
+                    "pairId": pair_id,
+                })
+                .to_string();
+                self.queue.push(PendingAction { kind: "switch-peer".into(), payload });
             }
             SignalMessage::PeerLeft => {
                 self.state = SessionState::WaitingForPeer;
+                self.pair_id = None;
                 self.queue.push(PendingAction {
                     kind: "peer-left".into(),
                     payload: String::new(),
                 });
             }
-            SignalMessage::Offer { sdp } => {
+            SignalMessage::Offer { sdp, pair_id } => {
+                if self.is_stale(&pair_id) {
+                    return Ok(());
+                }
                 self.state = SessionState::Signaling;
                 self.queue.push(PendingAction { kind: "apply-offer".into(), payload: sdp });
             }
-            SignalMessage::Answer { sdp } => {
+            SignalMessage::Answer { sdp, pair_id } => {
+                if self.is_stale(&pair_id) {
+                    return Ok(());
+                }
                 self.state = SessionState::Signaling;
                 self.queue.push(PendingAction { kind: "apply-answer".into(), payload: sdp });
             }
-            SignalMessage::IceCandidate { candidate, sdp_mid, sdp_m_line_index } => {
+            SignalMessage::IceCandidate { candidate, sdp_mid, sdp_m_line_index, pair_id } => {
+                if self.is_stale(&pair_id) {
+                    return Ok(());
+                }
                 let payload = serde_json::json!({
                     "candidate": candidate,
                     "sdpMid": sdp_mid,
@@ -107,6 +143,10 @@ impl SignalSession {
         Ok(())
     }
 
+    fn is_stale(&self, incoming: &Option<String>) -> bool {
+        matches!((incoming, &self.pair_id), (Some(a), Some(b)) if a != b)
+    }
+
     pub fn mark_connected(&mut self) {
         self.state = SessionState::Connected;
     }
@@ -115,23 +155,25 @@ impl SignalSession {
         self.state = SessionState::Failed;
     }
 
-    pub fn build_offer_message(sdp: &str) -> String {
-        serde_json::to_string(&SignalMessage::Offer { sdp: sdp.to_string() }).unwrap_or_default()
+    pub fn build_offer_message(sdp: &str, pair_id: Option<String>) -> String {
+        serde_json::to_string(&SignalMessage::Offer { sdp: sdp.to_string(), pair_id }).unwrap_or_default()
     }
 
-    pub fn build_answer_message(sdp: &str) -> String {
-        serde_json::to_string(&SignalMessage::Answer { sdp: sdp.to_string() }).unwrap_or_default()
+    pub fn build_answer_message(sdp: &str, pair_id: Option<String>) -> String {
+        serde_json::to_string(&SignalMessage::Answer { sdp: sdp.to_string(), pair_id }).unwrap_or_default()
     }
 
     pub fn build_ice_message(
         candidate: &str,
         sdp_mid: Option<String>,
         sdp_m_line_index: Option<u16>,
+        pair_id: Option<String>,
     ) -> String {
         serde_json::to_string(&SignalMessage::IceCandidate {
             candidate: candidate.to_string(),
             sdp_mid,
             sdp_m_line_index,
+            pair_id,
         })
         .unwrap_or_default()
     }
@@ -148,9 +190,10 @@ impl SignalSession {
 
 #[wasm_bindgen]
 pub fn normalize_room_id(input: &str) -> Option<String> {
-    let trimmed = input.trim().to_ascii_lowercase();
-    if is_valid_room_id(&trimmed) {
-        Some(trimmed)
+    let s = input.trim().trim_end_matches('/');
+    let code = s.rsplit('/').next().unwrap_or(s).to_ascii_lowercase();
+    if is_valid_room_id(&code) {
+        Some(code)
     } else {
         None
     }
