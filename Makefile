@@ -1,6 +1,6 @@
 WORKER_PORT ?= 8788
 
-.PHONY: run build run-mac deploy
+.PHONY: run build deploy
 
 frontend/node_modules: frontend/package-lock.json
 	cd frontend && npm ci
@@ -26,9 +26,6 @@ build: frontend/node_modules
 	rm -rf docs
 	cp -r frontend/dist docs
 	touch docs/.nojekyll
-
-run-mac:
-	$(MAKE) -C desktop run-mac
 
 deploy: build worker/node_modules
 	cd worker && npx wrangler deploy

@@ -103,29 +103,6 @@ export function setAlone(alone: boolean): void {
   if (alone) clearRemoteMedia();
 }
 
-type Os = "mac" | "windows";
-const APPS: Record<Os, { file: string; name: string }> = {
-  mac: { file: "Meet.dmg", name: "Mac" },
-  windows: { file: "Meet.exe", name: "Windows" },
-};
-
-function desktopOs(): Os | null {
-  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
-  const p = nav.userAgentData?.platform || nav.userAgent;
-  if (/windows/i.test(p)) return "windows";
-  return /mac/i.test(p) && nav.maxTouchPoints < 2 ? "mac" : null;
-}
-
-/** Shows the desktop app download for the visitor's OS (Mac or Windows only). */
-export function bindInstallLink(base: string): void {
-  const os = desktopOs();
-  if (!os) return;
-  const link = $<HTMLAnchorElement>("btn-install");
-  link.href = `${base}/${APPS[os].file}`;
-  $("install-label").textContent = `Install for ${APPS[os].name}`;
-  link.hidden = false;
-}
-
 export function setLandingError(message: string | null): void {
   const el = $("landing-error");
   const input = $("input-room-id");

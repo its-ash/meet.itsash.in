@@ -248,26 +248,6 @@ body {
   transform: scale(0.97);
 }
 
-.entry-install {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.45rem;
-  min-height: 2.5rem;
-  padding: 0.5rem 0.9rem;
-  border-radius: 999px;
-  font-size: 0.8125rem;
-  font-weight: 500;
-  color: var(--entry-text-muted);
-  transition-property: color, background-color;
-  transition-duration: 150ms;
-}
-
-.entry-install:hover {
-  color: var(--entry-text);
-  background: var(--entry-muted);
-}
-
 .surface-dark {
   --ring: var(--color-accent);
   background-color: var(--color-stage);

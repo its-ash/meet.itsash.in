@@ -1,5 +1,5 @@
 import init, { normalize_room_id } from "./wasm/wasm_signal.js";
-import { DOWNLOAD_URL, SIGNAL_NEW_ROOM_URL } from "./config";
+import { SIGNAL_NEW_ROOM_URL } from "./config";
 import { CallSession, type CallEvent } from "./call";
 import { listDevices } from "./rtc";
 import { registerServiceWorker } from "./pwa";
@@ -8,7 +8,6 @@ import {
   bindCopyLink,
   bindDevicePicker,
   bindEndCall,
-  bindInstallLink,
   bindMicToggle,
   bindPermissionDialog,
   bindPipToggle,
@@ -240,7 +239,6 @@ async function main(): Promise<void> {
   registerServiceWorker();
   await init();
   bindLandingForm();
-  bindInstallLink(DOWNLOAD_URL);
   bindCallControls();
 
   const roomId = currentRoomIdFromPath();
